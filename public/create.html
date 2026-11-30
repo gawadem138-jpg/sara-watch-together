@@ -12,17 +12,37 @@
   <h1>A room for us.</h1>
   <label>Display name</label>
   <input id="name" placeholder="Your name" autocomplete="off" maxlength="30">
-  <button id="createBtn" class="btn btn-primary" style="width:100%; margin-top:20px;">Create our room ♡</button>
-  <a href="/" style="display:block; text-align:center; font-size:0.8rem; color:var(--text-muted); margin-top:16px;">← Back</a>
+  <button id="createBtn" class="btn btn-primary" style="width:100%; margin-top:22px;">Create our room ♡</button>
+  <a href="/" style="display:block; text-align:center; font-size:0.82rem; color:var(--text-secondary); margin-top:16px; text-decoration:none;">← Back</a>
 </main>
 <script src="/socket.io/socket.io.js"></script>
 <script>
+  let clientId = localStorage.getItem('sara_client_id');
+  if (!clientId) {
+    clientId = 'u_' + Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
+    localStorage.setItem('sara_client_id', clientId);
+  }
+
+  const savedName = localStorage.getItem('sara_name');
+  if (savedName) document.getElementById('name').value = savedName;
+
   document.getElementById('createBtn').addEventListener('click', () => {
+    const btn = document.getElementById('createBtn');
+    btn.textContent = 'Creating room…';
+    btn.disabled = true;
+
     const name = document.getElementById('name').value.trim() || 'Host';
-    sessionStorage.setItem('sara_name', name);
+    localStorage.setItem('sara_name', name);
+
     const socket = io();
-    socket.emit('create-room', { name }, (res) => {
-      if (res.success) window.location.href = `/room?code=${res.roomCode}`;
+    socket.emit('create-room', { name, clientId }, (res) => {
+      if (res && res.success) {
+        localStorage.setItem('sara_host_room', res.roomCode);
+        window.location.href = `/room?code=${res.roomCode}`;
+      } else {
+        btn.textContent = 'Create our room ♡';
+        btn.disabled = false;
+      }
     });
   });
 </script>

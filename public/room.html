@@ -11,11 +11,13 @@
 <header class="room-topbar">
   <a class="brand" href="/">SARA<span>.</span></a>
   <div class="room-info">
+    <span class="conn-dot" id="connDot" title="Connected"></span>
     <span class="room-label">ROOM</span>
     <strong id="roomCode">------</strong>
-    <button id="copyCode" class="icon-btn" title="Copy code">⧉</button>
+    <button id="copyCode" class="icon-btn" title="Copy code">Copy</button>
+    <button id="shareLink" class="icon-btn" title="Share room link">Share</button>
   </div>
-  <a href="/" class="btn btn-ghost" style="padding: 4px 12px; font-size: 0.78rem;">Leave</a>
+  <button id="leaveBtn" type="button" class="btn btn-ghost" style="padding: 5px 14px; font-size: 0.78rem;">Leave</button>
 </header>
 
 <main class="room-layout">
@@ -24,10 +26,12 @@
     <div class="player-stage" id="playerStage">
       <div class="empty-player" id="emptyPlayer">
         <div class="play-orb">♡</div>
-        <h2 style="font-size:1.1rem; color:#fff;">Choose something to watch</h2>
-        <p style="font-size:0.8rem;">Select YouTube, Dropbox, or a Local Video below.</p>
+        <h2 style="font-size:1.05rem; color:#fff; font-weight:600;">Choose something to watch</h2>
+        <p style="font-size:0.78rem; margin-top:4px;">Select YouTube, Dropbox, or a Local Video below.</p>
       </div>
-      <div id="youtubePlayer" style="display:none;"></div>
+      <div class="yt-wrap" id="youtubeWrap">
+        <div id="youtubePlayer"></div>
+      </div>
       <video id="localVideo" playsinline webkit-playsinline controls style="display:none;"></video>
     </div>
   </section>
@@ -43,15 +47,15 @@
     <!-- Controls Column -->
     <div class="watch-column room-body">
       <div class="source-panel">
-        <button class="source-card active" id="btnYoutube">
+        <button class="source-card active" id="btnYoutube" type="button">
           <span>▶</span>
           <div><b>YouTube</b><small>Paste URL</small></div>
         </button>
-        <button class="source-card" id="btnDropbox">
+        <button class="source-card" id="btnDropbox" type="button">
           <span>📦</span>
           <div><b>Dropbox</b><small>Share link</small></div>
         </button>
-        <button class="source-card" id="btnLocal">
+        <button class="source-card" id="btnLocal" type="button">
           <span>▣</span>
           <div><b>Local video</b><small>Select file</small></div>
         </button>
@@ -59,12 +63,12 @@
 
       <div class="input-box" id="panelYoutube">
         <input id="youtubeUrl" placeholder="Paste YouTube link…" autocomplete="off">
-        <button id="loadYoutube" class="btn btn-primary">Load</button>
+        <button id="loadYoutube" type="button" class="btn btn-primary" style="padding: 10px 20px;">Load</button>
       </div>
 
       <div class="input-box" id="panelDropbox" style="display: none;">
         <input id="dropboxUrl" placeholder="Paste Dropbox share link…" autocomplete="off">
-        <button id="loadDropbox" class="btn btn-primary">Load</button>
+        <button id="loadDropbox" type="button" class="btn btn-primary" style="padding: 10px 20px;">Load</button>
       </div>
 
       <div class="input-box" id="panelLocal" style="display: none;">
@@ -75,11 +79,13 @@
     <!-- Chat Column -->
     <aside class="chat-panel" id="chatPanel">
       <div class="chat-head">
-        <span class="eyebrow">PARTNER CHAT</span>
-        <h3 id="partnerName" style="font-size:0.95rem; font-weight:600;">Waiting for partner...</h3>
+        <div>
+          <span class="eyebrow" style="margin-bottom: 2px;">PARTNER CHAT</span>
+          <h3 id="partnerName" style="font-size:0.95rem; font-weight:600;">Waiting for partner...</h3>
+        </div>
       </div>
       <div class="chat-messages" id="chatMessages"></div>
-      <div id="typingIndicator" style="font-size:0.7rem; color:var(--text-muted); padding:0 16px; min-height:14px;"></div>
+      <div id="typingIndicator" style="font-size:0.7rem; color:var(--text-secondary); padding:0 16px; min-height:14px;"></div>
       <form class="chat-form" id="chatForm">
         <input id="chatInput" maxlength="500" placeholder="Write a message…" autocomplete="off">
         <button type="submit">↑</button>
@@ -87,6 +93,17 @@
     </aside>
   </div>
 </main>
+
+<!-- Quick Name Modal if partner opens shared link directly -->
+<div class="glass-modal-overlay" id="nameModal" style="display:none;">
+  <div class="setup-card">
+    <span class="eyebrow">JOINING ROOM</span>
+    <h1>Enter your name</h1>
+    <label>Display name</label>
+    <input id="modalNameInput" placeholder="Your name" autocomplete="off" maxlength="30">
+    <button id="modalJoinBtn" type="button" class="btn btn-primary" style="width:100%; margin-top:20px;">Enter room ♡</button>
+  </div>
+</div>
 
 <div class="toast" id="toast"></div>
 

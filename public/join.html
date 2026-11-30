@@ -9,20 +9,23 @@
 <body class="center-page">
 <main class="setup-card">
   <span class="eyebrow">YOU'RE INVITED</span>
-  <h1>Come on in.<br><span style="font-weight: 400; color: var(--text-muted);">Our movie is waiting.</span></h1>
+  <h1>Come on in.<br><span style="font-weight: 400; color: var(--text-secondary);">Our movie is waiting.</span></h1>
   <label>Display name</label>
   <input id="name" placeholder="Your name" autocomplete="off" maxlength="30">
   <label>Room code</label>
-  <input id="roomCode" placeholder="ABC123" autocomplete="off" maxlength="6" style="text-transform:uppercase;">
-  <button id="joinBtn" class="btn btn-primary" style="width:100%; margin-top:20px;">Join our room →</button>
-  <a href="/" style="display:block; text-align:center; font-size:0.8rem; color:var(--text-muted); margin-top:16px;">← Back</a>
+  <input id="roomCode" placeholder="ABC123" autocomplete="off" maxlength="6" style="text-transform:uppercase; letter-spacing: 0.14em; font-weight: 700;">
+  <button id="joinBtn" class="btn btn-primary" style="width:100%; margin-top:22px;">Join our room →</button>
+  <a href="/" style="display:block; text-align:center; font-size:0.82rem; color:var(--text-secondary); margin-top:16px; text-decoration:none;">← Back</a>
 </main>
 <script>
+  const savedName = localStorage.getItem('sara_name');
+  if (savedName) document.getElementById('name').value = savedName;
+
   document.getElementById('joinBtn').addEventListener('click', () => {
     const name = document.getElementById('name').value.trim() || 'Partner';
     const code = document.getElementById('roomCode').value.trim().toUpperCase();
     if (code) {
-      sessionStorage.setItem('sara_name', name);
+      localStorage.setItem('sara_name', name);
       window.location.href = `/room?code=${code}`;
     }
   });
