@@ -18,7 +18,24 @@ if (!clientId) {
 }
 
 let userName = localStorage.getItem('sara_name') || '';
-const isHost = localStorage.getItem('sara_host_room') === roomCode;
+let isHost = localStorage.getItem('sara_host_room') === roomCode;
+
+function updateRoleUI(hostFlag) {
+  isHost = Boolean(hostFlag);
+  document.body.classList.toggle('guest-mode', !isHost);
+  const emptyTitle = document.getElementById('emptyTitle');
+  const emptySubtitle = document.getElementById('emptySubtitle');
+  if (emptyTitle && emptySubtitle) {
+    if (isHost) {
+      emptyTitle.textContent = 'Choose something to watch';
+      emptySubtitle.textContent = 'Select YouTube, Dropbox, or a Local Video below.';
+    } else {
+      emptyTitle.textContent = 'Waiting for host to start';
+      emptySubtitle.textContent = 'Your video will begin automatically once loaded.';
+    }
+  }
+}
+updateRoleUI(isHost);
 
 document.getElementById('roomCode').textContent = roomCode;
 const connDot = document.getElementById('connDot');
@@ -92,10 +109,9 @@ let ytPlayer = null;
 let ytReady = false;
 let pendingYoutubeState = null;
 let currentSourceType = null;
-let currentVideoId = null;
 let isSyncing = false;
 
-// Comprehensive YouTube Video ID Extractor (Supports watch, youtu.be, shorts, live, m.youtube, embed)
+// Comprehensive YouTube Video ID Extractor
 function extractYouTubeId(input) {
   if (!input) return null;
   const text = input.trim();
@@ -196,6 +212,13 @@ function joinCurrentRoom() {
     if (!res || !res.success) {
       showToast(res?.error || 'Room unavailable');
       setTimeout(() => { window.location.href = '/'; }, 1800);
+      return;
+    }
+    if (typeof res.isHost === 'boolean') {
+      updateRoleUI(res.isHost);
+      if (res.isHost) {
+        localStorage.setItem('sara_host_room', roomCode);
+      }
     }
   });
 }
@@ -263,7 +286,6 @@ function applyMediaState(data) {
     localVideo.style.display = 'none';
     localVideo.pause();
     youtubeWrap.classList.add('active');
-    currentVideoId = data.sourceUrl;
 
     if (!ytReady || !ytPlayer || typeof ytPlayer.loadVideoById !== 'function') {
       pendingYoutubeState = data;
@@ -305,7 +327,7 @@ function applyMediaState(data) {
 
     localVideo.style.display = 'block';
     if (!localVideo.src) {
-      showToast('Host selected local video. Choose the same file on your device.');
+      showToast('Host loaded a local video');
     }
   }
 
@@ -315,7 +337,7 @@ function applyMediaState(data) {
 socket.on('sync-initial-state', (data) => applyMediaState(data));
 socket.on('source-changed', (data) => applyMediaState(data));
 
-// Source Selector Tabs
+// Source Selector Tabs (Host Only)
 const btnYoutube = document.getElementById('btnYoutube');
 const btnDropbox = document.getElementById('btnDropbox');
 const btnLocal = document.getElementById('btnLocal');
@@ -356,8 +378,9 @@ function formatDropboxUrl(url) {
   return cleanUrl;
 }
 
-// Handle YouTube Load (Click or Enter)
+// Handle YouTube Load (Host Only)
 function handleLoadYoutube() {
+  if (!isHost) return;
   const inputEl = document.getElementById('youtubeUrl');
   const videoId = extractYouTubeId(inputEl.value);
   if (!videoId) {
@@ -376,7 +399,6 @@ function handleLoadYoutube() {
     currentTime: 0
   };
 
-  // Immediately load locally for instant responsiveness + broadcast to room
   applyMediaState(payload);
   socket.emit('change-source', payload);
   showToast('Loading YouTube video…');
@@ -390,8 +412,9 @@ document.getElementById('youtubeUrl').addEventListener('keydown', (e) => {
   }
 });
 
-// Handle Dropbox Load (Click or Enter)
+// Handle Dropbox Load (Host Only)
 function handleLoadDropbox() {
+  if (!isHost) return;
   const inputEl = document.getElementById('dropboxUrl');
   const streamUrl = formatDropboxUrl(inputEl.value);
   if (!streamUrl || !streamUrl.startsWith('http')) {
@@ -423,8 +446,9 @@ document.getElementById('dropboxUrl').addEventListener('keydown', (e) => {
   }
 });
 
-// Handle Local Video
+// Handle Local Video (Host Only)
 document.getElementById('localFileInput').addEventListener('change', (e) => {
+  if (!isHost) return;
   const file = e.target.files[0];
   if (file) {
     const objectUrl = URL.createObjectURL(file);
