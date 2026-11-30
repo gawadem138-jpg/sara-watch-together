@@ -132,24 +132,27 @@ io.on('connection', (socket) => {
       disconnectTimers.delete(timerKey);
     }
 
+    if (isHost) {
+      room.hostClientId = userClientId;
+    }
+
+    const memberIsHost = Boolean(isHost || room.hostClientId === userClientId);
+
     const existingMember = room.members.find(m => m.clientId === userClientId);
     if (existingMember) {
       existingMember.socketId = socket.id;
       existingMember.name = userName;
+      existingMember.isHost = memberIsHost;
       existingMember.online = true;
     } else {
       room.members.push({
         socketId: socket.id,
         clientId: userClientId,
         name: userName,
-        isHost: Boolean(isHost || room.hostClientId === userClientId),
+        isHost: memberIsHost,
         online: true
       });
       socket.to(cleanCode).emit('sys-message', `${userName} joined the room ♡`);
-    }
-
-    if (isHost) {
-      room.hostClientId = userClientId;
     }
 
     io.to(cleanCode).emit('room-members', room.members);
@@ -157,7 +160,7 @@ io.on('connection', (socket) => {
     const syncedMedia = getSyncedMediaState(room);
     socket.emit('sync-initial-state', syncedMedia);
 
-    if (callback) callback({ success: true, mediaState: syncedMedia });
+    if (callback) callback({ success: true, isHost: memberIsHost, mediaState: syncedMedia });
   });
 
   // Explicit Leave (Only when user taps "Leave" button)
@@ -198,10 +201,15 @@ io.on('connection', (socket) => {
     return rooms.get(code) || null;
   }
 
-  // Change Video Source (YouTube / Dropbox / Local)
+  // Change Video Source (Host only)
   socket.on('change-source', (payload) => {
     const room = ensureRoom(payload.roomCode, payload.clientId, payload.name);
     if (!room) return;
+
+    // Enforce host-only video loading
+    if (room.hostClientId && userClientId && room.hostClientId !== userClientId) {
+      return;
+    }
 
     room.mediaState = {
       type: payload.type,
@@ -213,7 +221,7 @@ io.on('connection', (socket) => {
     };
 
     io.to(room.code).emit('source-changed', room.mediaState);
-    socket.to(room.code).emit('sys-message', `${userName || 'Partner'} loaded a video`);
+    socket.to(room.code).emit('sys-message', `${userName || 'Host'} loaded a video`);
   });
 
   // Sync Play / Pause / Seek
