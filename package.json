@@ -1,7 +1,7 @@
 {
   "name": "sara-watch-together",
-  "version": "1.0.0",
-  "description": "Minimalist cinema for two — SARA.",
+  "version": "2.0.0",
+  "description": "Minimalist private cinema for two — SARA.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

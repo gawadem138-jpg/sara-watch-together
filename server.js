@@ -5,9 +5,16 @@ const path = require('path');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
+const io = new Server(server, {
+  cors: { origin: '*' },
+  pingInterval: 10000,
+  pingTimeout: 30000
+});
 
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Health check endpoint to keep server responsive
+app.get('/health', (req, res) => res.status(200).json({ ok: true, rooms: rooms.size }));
 
 app.get('/create', (req, res) => res.sendFile(path.join(__dirname, 'public/create.html')));
 app.get('/join', (req, res) => res.sendFile(path.join(__dirname, 'public/join.html')));
@@ -15,6 +22,12 @@ app.get('/room', (req, res) => res.sendFile(path.join(__dirname, 'public/room.ht
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public/index.html')));
 
 const rooms = new Map();
+const disconnectTimers = new Map();
+
+// 10-minute grace period so switching to YouTube/WhatsApp on mobile never disconnects you
+const BACKGROUND_GRACE_MS = 10 * 60 * 1000;
+// Keep empty rooms alive for 2 hours
+const EMPTY_ROOM_TTL_MS = 2 * 60 * 60 * 1000;
 
 function generateCode() {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -25,123 +38,270 @@ function generateCode() {
   return code;
 }
 
+function createRoomObject(code, hostClientId) {
+  return {
+    code,
+    hostClientId,
+    members: [],
+    createdAt: Date.now(),
+    mediaState: {
+      type: null,
+      sourceUrl: '',
+      title: 'Waiting for a video',
+      isPlaying: false,
+      currentTime: 0,
+      updatedAt: Date.now()
+    }
+  };
+}
+
+function getSyncedMediaState(room) {
+  const syncedMedia = { ...room.mediaState };
+  if (syncedMedia.isPlaying && syncedMedia.updatedAt) {
+    const elapsedSec = (Date.now() - syncedMedia.updatedAt) / 1000;
+    syncedMedia.currentTime += elapsedSec;
+  }
+  return syncedMedia;
+}
+
 io.on('connection', (socket) => {
   let currentRoom = null;
   let userName = '';
+  let userClientId = '';
 
-  socket.on('create-room', ({ name }, callback) => {
+  // Keep-alive ping from mobile/desktop clients
+  socket.on('ping-alive', () => {
+    if (currentRoom && userClientId) {
+      const timerKey = `${currentRoom}:${userClientId}`;
+      if (disconnectTimers.has(timerKey)) {
+        clearTimeout(disconnectTimers.get(timerKey));
+        disconnectTimers.delete(timerKey);
+      }
+    }
+  });
+
+  // Create Room
+  socket.on('create-room', ({ name, clientId }, callback) => {
     let code = generateCode();
     while (rooms.has(code)) code = generateCode();
 
-    const roomData = {
-      code,
-      hostId: socket.id,
-      members: [],
-      mediaState: {
-        type: null,
-        sourceUrl: '',
-        title: 'Waiting for a video',
-        isPlaying: false,
-        currentTime: 0,
-        updatedAt: Date.now()
-      }
-    };
-
+    const roomData = createRoomObject(code, clientId || socket.id);
     rooms.set(code, roomData);
+
+    setTimeout(() => {
+      const r = rooms.get(code);
+      if (r && r.members.length === 0) {
+        rooms.delete(code);
+      }
+    }, EMPTY_ROOM_TTL_MS);
+
     if (callback) callback({ success: true, roomCode: code });
   });
 
-  socket.on('join-room', ({ roomCode, name }, callback) => {
+  // Join or Silently Rejoin Room
+  socket.on('join-room', ({ roomCode, name, clientId, isHost }, callback) => {
     const cleanCode = (roomCode || '').toUpperCase().trim();
-    const room = rooms.get(cleanCode);
-
-    if (!room) {
-      if (callback) callback({ success: false, error: 'Room not found. Please verify the code.' });
+    if (!cleanCode || cleanCode.length < 4) {
+      if (callback) callback({ success: false, error: 'Invalid room code.' });
       return;
     }
 
+    let room = rooms.get(cleanCode);
+
+    // Auto-restore room if host returns after mobile browser suspension or server restart
+    if (!room) {
+      if (isHost) {
+        room = createRoomObject(cleanCode, clientId || socket.id);
+        rooms.set(cleanCode, room);
+      } else {
+        if (callback) callback({ success: false, error: 'Room not found. Ask your partner to open their room first.' });
+        return;
+      }
+    }
+
     currentRoom = cleanCode;
-    userName = name || 'Guest';
+    userName = (name || 'Guest').trim();
+    userClientId = clientId || socket.id;
     socket.join(cleanCode);
 
-    room.members = room.members.filter(m => m.id !== socket.id);
-    const member = { id: socket.id, name: userName, isHost: room.hostId === socket.id };
-    room.members.push(member);
+    // Cancel any pending background disconnect timer for this user
+    const timerKey = `${cleanCode}:${userClientId}`;
+    const hadBackgroundTimer = disconnectTimers.has(timerKey);
+    if (hadBackgroundTimer) {
+      clearTimeout(disconnectTimers.get(timerKey));
+      disconnectTimers.delete(timerKey);
+    }
+
+    const existingMember = room.members.find(m => m.clientId === userClientId);
+    if (existingMember) {
+      existingMember.socketId = socket.id;
+      existingMember.name = userName;
+      existingMember.online = true;
+    } else {
+      room.members.push({
+        socketId: socket.id,
+        clientId: userClientId,
+        name: userName,
+        isHost: Boolean(isHost || room.hostClientId === userClientId),
+        online: true
+      });
+      socket.to(cleanCode).emit('sys-message', `${userName} joined the room ♡`);
+    }
+
+    if (isHost) {
+      room.hostClientId = userClientId;
+    }
 
     io.to(cleanCode).emit('room-members', room.members);
-    socket.emit('sync-initial-state', room.mediaState);
-    socket.to(cleanCode).emit('sys-message', `${userName} joined room`);
 
-    if (callback) callback({ success: true, member, mediaState: room.mediaState });
+    const syncedMedia = getSyncedMediaState(room);
+    socket.emit('sync-initial-state', syncedMedia);
+
+    if (callback) callback({ success: true, mediaState: syncedMedia });
   });
 
+  // Explicit Leave (Only when user taps "Leave" button)
+  socket.on('leave-room', ({ roomCode, clientId }) => {
+    const code = (roomCode || currentRoom || '').toUpperCase().trim();
+    const cid = clientId || userClientId;
+    if (!code || !cid) return;
+
+    const timerKey = `${code}:${cid}`;
+    if (disconnectTimers.has(timerKey)) {
+      clearTimeout(disconnectTimers.get(timerKey));
+      disconnectTimers.delete(timerKey);
+    }
+
+    const room = rooms.get(code);
+    if (!room) return;
+
+    const leavingMember = room.members.find(m => m.clientId === cid);
+    room.members = room.members.filter(m => m.clientId !== cid);
+    socket.leave(code);
+
+    io.to(code).emit('room-members', room.members);
+    if (leavingMember) {
+      io.to(code).emit('sys-message', `${leavingMember.name} left the room`);
+    }
+  });
+
+  // Helper to ensure socket is bound to room even right after app-switch wake
+  function ensureRoom(payloadRoomCode, payloadClientId, payloadName) {
+    const code = (payloadRoomCode || currentRoom || '').toUpperCase().trim();
+    if (!code) return null;
+    if (currentRoom !== code) {
+      currentRoom = code;
+      socket.join(code);
+    }
+    if (payloadClientId) userClientId = payloadClientId;
+    if (payloadName) userName = payloadName;
+    return rooms.get(code) || null;
+  }
+
+  // Change Video Source (YouTube / Dropbox / Local)
   socket.on('change-source', (payload) => {
-    if (!currentRoom) return;
-    const room = rooms.get(currentRoom);
+    const room = ensureRoom(payload.roomCode, payload.clientId, payload.name);
     if (!room) return;
 
     room.mediaState = {
       type: payload.type,
       sourceUrl: payload.url || '',
       title: payload.title || 'Now Playing',
-      isPlaying: false,
+      isPlaying: true,
       currentTime: 0,
       updatedAt: Date.now()
     };
 
-    io.to(currentRoom).emit('source-changed', room.mediaState);
-    io.to(currentRoom).emit('sys-message', `${userName} updated video source`);
+    io.to(room.code).emit('source-changed', room.mediaState);
+    socket.to(room.code).emit('sys-message', `${userName || 'Partner'} loaded a video`);
   });
 
+  // Sync Play / Pause / Seek
   socket.on('media-action', (action) => {
-    if (!currentRoom) return;
-    const room = rooms.get(currentRoom);
+    const room = ensureRoom(action.roomCode, action.clientId, action.name);
     if (!room) return;
 
     room.mediaState.isPlaying = action.type === 'play';
-    room.mediaState.currentTime = action.time;
+    room.mediaState.currentTime = action.time || 0;
     room.mediaState.updatedAt = Date.now();
 
-    socket.to(currentRoom).emit('media-action', {
+    socket.to(room.code).emit('media-action', {
       type: action.type,
-      time: action.time,
-      by: userName
+      time: action.time || 0,
+      by: userName || 'Partner'
     });
   });
 
-  socket.on('send-message', (text) => {
-    if (!currentRoom || !text.trim()) return;
+  // Periodic Host Heartbeat to prevent drift
+  socket.on('sync-heartbeat', ({ roomCode, time, isPlaying }) => {
+    const room = ensureRoom(roomCode);
+    if (!room) return;
+    room.mediaState.currentTime = time;
+    room.mediaState.isPlaying = isPlaying;
+    room.mediaState.updatedAt = Date.now();
+    socket.to(room.code).emit('heartbeat-sync', { time, isPlaying });
+  });
+
+  // Live Chat Message
+  socket.on('send-message', (payload) => {
+    const text = typeof payload === 'string' ? payload : payload.text;
+    const room = ensureRoom(payload.roomCode, payload.clientId, payload.name);
+    if (!room || !text || !text.trim()) return;
+
     const msg = {
-      id: Date.now().toString(),
-      sender: userName,
-      senderId: socket.id,
+      id: Date.now().toString() + Math.random().toString(36).substring(2, 5),
+      sender: (payload.name || userName || 'Guest').trim(),
+      clientId: payload.clientId || userClientId,
       text: text.trim(),
       time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
-    io.to(currentRoom).emit('new-message', msg);
+    io.to(room.code).emit('new-message', msg);
   });
 
-  socket.on('typing', (isTyping) => {
-    if (currentRoom) socket.to(currentRoom).emit('user-typing', { user: userName, isTyping });
+  // Typing Indicator
+  socket.on('typing', (payload) => {
+    const isTyping = typeof payload === 'boolean' ? payload : payload.isTyping;
+    const room = ensureRoom(payload.roomCode, payload.clientId, payload.name);
+    if (room) {
+      socket.to(room.code).emit('user-typing', {
+        user: payload.name || userName || 'Partner',
+        isTyping
+      });
+    }
   });
 
+  // Background Disconnect Handling: Keep partner connected during app switches!
   socket.on('disconnect', () => {
-    if (!currentRoom) return;
+    if (!currentRoom || !userClientId) return;
     const room = rooms.get(currentRoom);
     if (!room) return;
 
-    room.members = room.members.filter(m => m.id !== socket.id);
-    io.to(currentRoom).emit('room-members', room.members);
-    io.to(currentRoom).emit('sys-message', `${userName} disconnected`);
-
-    if (room.members.length === 0) {
-      setTimeout(() => {
-        const checkRoom = rooms.get(currentRoom);
-        if (checkRoom && checkRoom.members.length === 0) rooms.delete(currentRoom);
-      }, 300000);
+    const timerKey = `${currentRoom}:${userClientId}`;
+    if (disconnectTimers.has(timerKey)) {
+      clearTimeout(disconnectTimers.get(timerKey));
     }
+
+    const roomSnapshot = currentRoom;
+    const clientSnapshot = userClientId;
+    const disconnectedSocketId = socket.id;
+
+    // Keep user in room seamlessly for 10 minutes so switching to YouTube/WhatsApp doesn't disconnect them
+    const timeout = setTimeout(() => {
+      disconnectTimers.delete(timerKey);
+      const latestRoom = rooms.get(roomSnapshot);
+      if (!latestRoom) return;
+
+      const member = latestRoom.members.find(m => m.clientId === clientSnapshot);
+      if (member && member.socketId === disconnectedSocketId) {
+        latestRoom.members = latestRoom.members.filter(m => m.clientId !== clientSnapshot);
+        io.to(roomSnapshot).emit('room-members', latestRoom.members);
+        io.to(roomSnapshot).emit('sys-message', `${member.name} left the room`);
+      }
+    }, BACKGROUND_GRACE_MS);
+
+    disconnectTimers.set(timerKey, timeout);
   });
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`✨ SARA app active on port ${PORT}`));
+server.listen(PORT, () => console.log(`✨ SARA Cinema active on port ${PORT}`));
