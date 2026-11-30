@@ -6,7 +6,15 @@
   <title>Our Room — SARA</title>
   <link rel="stylesheet" href="/css/app.css">
 </head>
-<body class="room-page">
+<body class="room-page guest-mode">
+<script>
+  (function () {
+    const code = (new URLSearchParams(window.location.search).get('code') || '').toUpperCase().trim();
+    if (code && localStorage.getItem('sara_host_room') === code) {
+      document.body.classList.remove('guest-mode');
+    }
+  })();
+</script>
 
 <header class="room-topbar">
   <a class="brand" href="/">SARA<span>.</span></a>
@@ -26,8 +34,8 @@
     <div class="player-stage" id="playerStage">
       <div class="empty-player" id="emptyPlayer">
         <div class="play-orb">♡</div>
-        <h2 style="font-size:1.05rem; color:#fff; font-weight:600;">Choose something to watch</h2>
-        <p style="font-size:0.78rem; margin-top:4px;">Select YouTube, Dropbox, or a Local Video below.</p>
+        <h2 id="emptyTitle" style="font-size:1.05rem; color:#fff; font-weight:600;">Waiting for host to start</h2>
+        <p id="emptySubtitle" style="font-size:0.78rem; margin-top:4px;">Your video will begin automatically once loaded.</p>
       </div>
       <div class="yt-wrap" id="youtubeWrap">
         <div id="youtubePlayer"></div>
@@ -36,7 +44,7 @@
     </div>
   </section>
 
-  <!-- Mobile Tab Switcher -->
+  <!-- Mobile Tab Switcher (Host Only) -->
   <nav class="mobile-tabs">
     <button class="tab-btn active" id="tabWatchBtn" type="button">Controls & Sources</button>
     <button class="tab-btn" id="tabChatBtn" type="button">Chat</button>
@@ -44,7 +52,7 @@
 
   <!-- Content Body -->
   <div class="room-body-wrap" id="roomBodyWrap" data-active-tab="watch">
-    <!-- Controls Column -->
+    <!-- Controls Column (Host Only) -->
     <div class="watch-column room-body">
       <div class="source-panel">
         <button class="source-card active" id="btnYoutube" type="button">
