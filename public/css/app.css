@@ -490,6 +490,16 @@ video#localVideo {
   border-color: rgba(255, 255, 255, 0.32);
 }
 
+/* Guest / Partner Mode: Hide video-loading controls & mobile tabs so only Chat is visible */
+body.guest-mode .watch-column,
+body.guest-mode .mobile-tabs {
+  display: none !important;
+}
+
+body.guest-mode .chat-panel {
+  display: flex !important;
+}
+
 /* Frosted Chat Panel */
 .chat-panel {
   background: var(--glass-surface);
@@ -694,11 +704,11 @@ video#localVideo {
     overflow: hidden;
   }
 
-  [data-active-tab="watch"] .watch-column { display: flex; }
-  [data-active-tab="watch"] .chat-panel { display: none !important; }
+  body:not(.guest-mode) [data-active-tab="watch"] .watch-column { display: flex; }
+  body:not(.guest-mode) [data-active-tab="watch"] .chat-panel { display: none !important; }
 
-  [data-active-tab="chat"] .watch-column { display: none !important; }
-  [data-active-tab="chat"] .chat-panel { display: flex !important; }
+  body:not(.guest-mode) [data-active-tab="chat"] .watch-column { display: none !important; }
+  body:not(.guest-mode) [data-active-tab="chat"] .chat-panel { display: flex !important; }
 }
 
 /* Floating Apple Glass Toast */
