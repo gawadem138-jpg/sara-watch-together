@@ -1,12 +1,27 @@
-const socket = io();
+const socket = io({
+  reconnection: true,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 600,
+  reconnectionDelayMax: 3000
+});
 
 const urlParams = new URLSearchParams(window.location.search);
-const roomCode = urlParams.get('code');
-const userName = sessionStorage.getItem('sara_name') || 'Guest';
+const roomCode = (urlParams.get('code') || '').toUpperCase().trim();
 
 if (!roomCode) window.location.href = '/';
 
+// Persistent Client ID so background app switches preserve exact session identity
+let clientId = localStorage.getItem('sara_client_id');
+if (!clientId) {
+  clientId = 'u_' + Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
+  localStorage.setItem('sara_client_id', clientId);
+}
+
+let userName = localStorage.getItem('sara_name') || '';
+const isHost = localStorage.getItem('sara_host_room') === roomCode;
+
 document.getElementById('roomCode').textContent = roomCode;
+const connDot = document.getElementById('connDot');
 
 function showToast(msg) {
   const toast = document.getElementById('toast');
@@ -15,9 +30,38 @@ function showToast(msg) {
   setTimeout(() => toast.classList.remove('show'), 3000);
 }
 
+// Explicit Leave Button
+document.getElementById('leaveBtn').addEventListener('click', () => {
+  socket.emit('leave-room', { roomCode, clientId });
+  if (localStorage.getItem('sara_host_room') === roomCode) {
+    localStorage.removeItem('sara_host_room');
+  }
+  window.location.href = '/';
+});
+
+// Copy Room Code
 document.getElementById('copyCode').addEventListener('click', () => {
   navigator.clipboard.writeText(roomCode);
-  showToast('Room code copied!');
+  showToast('Room code copied');
+});
+
+// Share Direct Invite Link
+document.getElementById('shareLink').addEventListener('click', async () => {
+  const inviteUrl = `${window.location.origin}/room?code=${roomCode}`;
+  if (navigator.share) {
+    try {
+      await navigator.share({
+        title: 'SARA — Watch together',
+        text: `Join our room (${roomCode})`,
+        url: inviteUrl
+      });
+      return;
+    } catch (err) {
+      // Fallback to clipboard
+    }
+  }
+  navigator.clipboard.writeText(inviteUrl);
+  showToast('Invite link copied');
 });
 
 // Mobile Tab Switcher
@@ -42,58 +86,234 @@ if (tabWatchBtn && tabChatBtn) {
 // Media Elements
 const localVideo = document.getElementById('localVideo');
 const emptyPlayer = document.getElementById('emptyPlayer');
-const youtubePlayerEl = document.getElementById('youtubePlayer');
+const youtubeWrap = document.getElementById('youtubeWrap');
 
 let ytPlayer = null;
+let ytReady = false;
+let pendingYoutubeState = null;
 let currentSourceType = null;
+let currentVideoId = null;
 let isSyncing = false;
 
-// YouTube iFrame API
+// Comprehensive YouTube Video ID Extractor (Supports watch, youtu.be, shorts, live, m.youtube, embed)
+function extractYouTubeId(input) {
+  if (!input) return null;
+  const text = input.trim();
+  if (/^[a-zA-Z0-9_-]{11}$/.test(text)) return text;
+
+  const urlMatch = text.match(/https?:\/\/[^\s]+/);
+  const target = urlMatch ? urlMatch[0] : text;
+
+  try {
+    const parsed = new URL(target);
+    const host = parsed.hostname.replace(/^www\./, '').replace(/^m\./, '').replace(/^music\./, '');
+    if (host === 'youtu.be') {
+      const id = parsed.pathname.split('/').filter(Boolean)[0];
+      if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
+    }
+    if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+      const v = parsed.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['shorts', 'embed', 'live', 'v'].includes(parts[0])) {
+        if (/^[a-zA-Z0-9_-]{11}$/.test(parts[1])) return parts[1];
+      }
+    }
+  } catch (e) {}
+
+  const regex = /(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:embed\/|v\/|shorts\/|live\/|watch\?v=|watch\?.+&v=))([a-zA-Z0-9_-]{11})/;
+  const m = text.match(regex);
+  return m ? m[1] : null;
+}
+
+// Load YouTube IFrame API
 const tag = document.createElement('script');
 tag.src = "https://www.youtube.com/iframe_api";
 document.head.appendChild(tag);
 
-function onYouTubeIframeAPIReady() {
+window.onYouTubeIframeAPIReady = function () {
   ytPlayer = new YT.Player('youtubePlayer', {
     height: '100%',
     width: '100%',
-    playerVars: { 'autoplay': 1, 'controls': 1, 'playsinline': 1 },
+    playerVars: {
+      autoplay: 1,
+      controls: 1,
+      playsinline: 1,
+      rel: 0,
+      modestbranding: 1,
+      origin: window.location.origin
+    },
     events: {
-      'onStateChange': (event) => {
+      onReady: () => {
+        ytReady = true;
+        if (pendingYoutubeState) {
+          const state = pendingYoutubeState;
+          pendingYoutubeState = null;
+          applyMediaState(state);
+        }
+      },
+      onStateChange: (event) => {
         if (isSyncing) return;
+        const time = ytPlayer && ytPlayer.getCurrentTime ? ytPlayer.getCurrentTime() : 0;
         if (event.data === YT.PlayerState.PLAYING) {
-          socket.emit('media-action', { type: 'play', time: ytPlayer.getCurrentTime() });
+          socket.emit('media-action', { roomCode, clientId, name: userName, type: 'play', time });
         } else if (event.data === YT.PlayerState.PAUSED) {
-          socket.emit('media-action', { type: 'pause', time: ytPlayer.getCurrentTime() });
+          socket.emit('media-action', { roomCode, clientId, name: userName, type: 'pause', time });
+        }
+      },
+      onError: (e) => {
+        if (e && (e.data === 101 || e.data === 150)) {
+          showToast('Video owner blocked external playback');
+        } else {
+          showToast('Unable to play this YouTube video');
         }
       }
     }
   });
-}
+};
 
 // Native Video Sync Listeners (Dropbox MP4 & Local Video)
 localVideo.onplay = () => {
-  if (!isSyncing) socket.emit('media-action', { type: 'play', time: localVideo.currentTime });
+  if (!isSyncing) {
+    socket.emit('media-action', { roomCode, clientId, name: userName, type: 'play', time: localVideo.currentTime });
+  }
 };
 localVideo.onpause = () => {
-  if (!isSyncing) socket.emit('media-action', { type: 'pause', time: localVideo.currentTime });
+  if (!isSyncing) {
+    socket.emit('media-action', { roomCode, clientId, name: userName, type: 'pause', time: localVideo.currentTime });
+  }
 };
 localVideo.onseeking = () => {
-  if (!isSyncing) socket.emit('media-action', { type: 'seek', time: localVideo.currentTime });
+  if (!isSyncing) {
+    socket.emit('media-action', { roomCode, clientId, name: userName, type: 'seek', time: localVideo.currentTime });
+  }
 };
 
-// Join Room
-socket.emit('join-room', { roomCode, name: userName }, (res) => {
-  if (!res.success) {
-    alert(res.error);
-    window.location.href = '/';
+// Join / Auto-Rejoin Room Function
+function joinCurrentRoom() {
+  if (!userName) return;
+  socket.emit('join-room', { roomCode, name: userName, clientId, isHost }, (res) => {
+    if (!res || !res.success) {
+      showToast(res?.error || 'Room unavailable');
+      setTimeout(() => { window.location.href = '/'; }, 1800);
+    }
+  });
+}
+
+// Prompt name modal if partner opened invite link directly without a saved name
+const nameModal = document.getElementById('nameModal');
+if (!userName) {
+  nameModal.style.display = 'flex';
+  document.getElementById('modalJoinBtn').addEventListener('click', () => {
+    userName = document.getElementById('modalNameInput').value.trim() || 'Partner';
+    localStorage.setItem('sara_name', userName);
+    nameModal.style.display = 'none';
+    joinCurrentRoom();
+  });
+}
+
+// Automatic Reconnect Handling (Preserves connection when exiting Chrome / switching to YouTube)
+socket.on('connect', () => {
+  connDot.classList.remove('reconnecting');
+  if (userName) {
+    joinCurrentRoom();
   }
 });
 
+socket.on('disconnect', () => {
+  connDot.classList.add('reconnecting');
+});
+
+function resumeConnection() {
+  if (!socket.connected) {
+    socket.connect();
+  } else if (userName) {
+    joinCurrentRoom();
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') resumeConnection();
+});
+window.addEventListener('pageshow', resumeConnection);
+window.addEventListener('focus', resumeConnection);
+window.addEventListener('online', resumeConnection);
+
+// Keep-alive heartbeat every 15s
+setInterval(() => {
+  if (socket.connected) {
+    socket.emit('ping-alive');
+  }
+}, 15000);
+
 socket.on('room-members', (members) => {
-  const partner = members.find(m => m.name !== userName);
+  const partner = members.find(m => m.clientId !== clientId);
   document.getElementById('partnerName').textContent = partner ? partner.name : 'Waiting for partner...';
 });
+
+// Apply Media State Safely
+function applyMediaState(data) {
+  if (!data || !data.type) return;
+
+  emptyPlayer.style.display = 'none';
+  currentSourceType = data.type;
+  isSyncing = true;
+
+  if (data.type === 'youtube') {
+    localVideo.style.display = 'none';
+    localVideo.pause();
+    youtubeWrap.classList.add('active');
+    currentVideoId = data.sourceUrl;
+
+    if (!ytReady || !ytPlayer || typeof ytPlayer.loadVideoById !== 'function') {
+      pendingYoutubeState = data;
+      isSyncing = false;
+      return;
+    }
+
+    const loadedData = ytPlayer.getVideoData ? ytPlayer.getVideoData() : null;
+    if (!loadedData || loadedData.video_id !== data.sourceUrl) {
+      ytPlayer.loadVideoById({ videoId: data.sourceUrl, startSeconds: data.currentTime || 0 });
+    } else if (Math.abs(ytPlayer.getCurrentTime() - (data.currentTime || 0)) > 2) {
+      ytPlayer.seekTo(data.currentTime || 0, true);
+    }
+
+    if (data.isPlaying) {
+      ytPlayer.playVideo();
+    } else {
+      setTimeout(() => ytPlayer.pauseVideo(), 400);
+    }
+  } else if (data.type === 'dropbox') {
+    youtubeWrap.classList.remove('active');
+    if (ytReady && ytPlayer && typeof ytPlayer.pauseVideo === 'function') ytPlayer.pauseVideo();
+
+    localVideo.style.display = 'block';
+    if (localVideo.src !== data.sourceUrl) {
+      localVideo.src = data.sourceUrl;
+    }
+    if (data.currentTime > 0 && Math.abs(localVideo.currentTime - data.currentTime) > 2) {
+      localVideo.currentTime = data.currentTime;
+    }
+    if (data.isPlaying) {
+      localVideo.play().catch(() => {});
+    } else {
+      localVideo.pause();
+    }
+  } else if (data.type === 'local') {
+    youtubeWrap.classList.remove('active');
+    if (ytReady && ytPlayer && typeof ytPlayer.pauseVideo === 'function') ytPlayer.pauseVideo();
+
+    localVideo.style.display = 'block';
+    if (!localVideo.src) {
+      showToast('Host selected local video. Choose the same file on your device.');
+    }
+  }
+
+  setTimeout(() => { isSyncing = false; }, 750);
+}
+
+socket.on('sync-initial-state', (data) => applyMediaState(data));
+socket.on('source-changed', (data) => applyMediaState(data));
 
 // Source Selector Tabs
 const btnYoutube = document.getElementById('btnYoutube');
@@ -123,7 +343,6 @@ function switchTab(type) {
   }
 }
 
-// Auto-convert any Dropbox link into a direct stream URL
 function formatDropboxUrl(url) {
   let cleanUrl = url.trim();
   if (cleanUrl.includes('dropbox.com')) {
@@ -137,75 +356,115 @@ function formatDropboxUrl(url) {
   return cleanUrl;
 }
 
-// Load Video Actions
-document.getElementById('loadYoutube').addEventListener('click', () => {
-  const url = document.getElementById('youtubeUrl').value;
-  const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/);
-  if (match) {
-    socket.emit('change-source', { type: 'youtube', url: match[1], title: 'YouTube Video' });
-  } else {
-    showToast('Invalid YouTube URL');
+// Handle YouTube Load (Click or Enter)
+function handleLoadYoutube() {
+  const inputEl = document.getElementById('youtubeUrl');
+  const videoId = extractYouTubeId(inputEl.value);
+  if (!videoId) {
+    showToast('Please paste a valid YouTube link');
+    return;
+  }
+
+  const payload = {
+    roomCode,
+    clientId,
+    name: userName,
+    type: 'youtube',
+    url: videoId,
+    title: 'YouTube Video',
+    isPlaying: true,
+    currentTime: 0
+  };
+
+  // Immediately load locally for instant responsiveness + broadcast to room
+  applyMediaState(payload);
+  socket.emit('change-source', payload);
+  showToast('Loading YouTube video…');
+}
+
+document.getElementById('loadYoutube').addEventListener('click', handleLoadYoutube);
+document.getElementById('youtubeUrl').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    handleLoadYoutube();
   }
 });
 
-document.getElementById('loadDropbox').addEventListener('click', () => {
-  const rawUrl = document.getElementById('dropboxUrl').value;
-  const streamUrl = formatDropboxUrl(rawUrl);
-  if (streamUrl) {
-    socket.emit('change-source', { type: 'dropbox', url: streamUrl, title: 'Dropbox Video' });
-  } else {
-    showToast('Invalid Dropbox link');
+// Handle Dropbox Load (Click or Enter)
+function handleLoadDropbox() {
+  const inputEl = document.getElementById('dropboxUrl');
+  const streamUrl = formatDropboxUrl(inputEl.value);
+  if (!streamUrl || !streamUrl.startsWith('http')) {
+    showToast('Please paste a valid Dropbox link');
+    return;
+  }
+
+  const payload = {
+    roomCode,
+    clientId,
+    name: userName,
+    type: 'dropbox',
+    url: streamUrl,
+    title: 'Dropbox Video',
+    isPlaying: true,
+    currentTime: 0
+  };
+
+  applyMediaState(payload);
+  socket.emit('change-source', payload);
+  showToast('Loading Dropbox video…');
+}
+
+document.getElementById('loadDropbox').addEventListener('click', handleLoadDropbox);
+document.getElementById('dropboxUrl').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    handleLoadDropbox();
   }
 });
 
+// Handle Local Video
 document.getElementById('localFileInput').addEventListener('change', (e) => {
   const file = e.target.files[0];
   if (file) {
     const objectUrl = URL.createObjectURL(file);
-    socket.emit('change-source', { type: 'local', url: '', title: file.name });
-    setupLocalPlayer(objectUrl);
-  }
-});
+    youtubeWrap.classList.remove('active');
+    if (ytReady && ytPlayer && typeof ytPlayer.pauseVideo === 'function') ytPlayer.pauseVideo();
 
-socket.on('source-changed', (data) => {
-  emptyPlayer.style.display = 'none';
-  youtubePlayerEl.style.display = 'none';
-  localVideo.style.display = 'none';
-
-  currentSourceType = data.type;
-
-  if (data.type === 'youtube' && ytPlayer) {
-    youtubePlayerEl.style.display = 'block';
-    ytPlayer.loadVideoById(data.sourceUrl);
-  } else if (data.type === 'dropbox') {
+    currentSourceType = 'local';
     localVideo.style.display = 'block';
-    localVideo.src = data.sourceUrl;
+    emptyPlayer.style.display = 'none';
+    localVideo.src = objectUrl;
     localVideo.play().catch(() => {});
-  } else if (data.type === 'local') {
-    localVideo.style.display = 'block';
-    showToast('Host loaded local video. Select the same video on your device to watch.');
+
+    socket.emit('change-source', {
+      roomCode,
+      clientId,
+      name: userName,
+      type: 'local',
+      url: '',
+      title: file.name
+    });
   }
 });
 
-function setupLocalPlayer(url) {
-  localVideo.style.display = 'block';
-  emptyPlayer.style.display = 'none';
-  localVideo.src = url;
-  localVideo.play().catch(() => {});
-}
-
+// Receive Synced Play / Pause / Seek
 socket.on('media-action', (action) => {
   isSyncing = true;
-  if (currentSourceType === 'youtube' && ytPlayer) {
-    if (Math.abs(ytPlayer.getCurrentTime() - action.time) > 1.2) ytPlayer.seekTo(action.time, true);
+  if (currentSourceType === 'youtube' && ytPlayer && ytReady) {
+    if (Math.abs(ytPlayer.getCurrentTime() - action.time) > 1.2) {
+      ytPlayer.seekTo(action.time, true);
+    }
     if (action.type === 'play') ytPlayer.playVideo();
     if (action.type === 'pause') ytPlayer.pauseVideo();
   } else if ((currentSourceType === 'dropbox' || currentSourceType === 'local') && localVideo) {
-    if (Math.abs(localVideo.currentTime - action.time) > 1.2) localVideo.currentTime = action.time;
+    if (Math.abs(localVideo.currentTime - action.time) > 1.2) {
+      localVideo.currentTime = action.time;
+    }
     if (action.type === 'play') localVideo.play().catch(() => {});
     if (action.type === 'pause') localVideo.pause();
   }
-  setTimeout(() => { isSyncing = false; }, 600);
+  setTimeout(() => { isSyncing = false; }, 650);
 });
 
 // Chat Logic
@@ -217,18 +476,18 @@ chatForm.addEventListener('submit', (e) => {
   e.preventDefault();
   const text = chatInput.value.trim();
   if (text) {
-    socket.emit('send-message', text);
+    socket.emit('send-message', { roomCode, clientId, name: userName, text });
     chatInput.value = '';
-    socket.emit('typing', false);
+    socket.emit('typing', { roomCode, clientId, name: userName, isTyping: false });
   }
 });
 
 chatInput.addEventListener('input', () => {
-  socket.emit('typing', chatInput.value.length > 0);
+  socket.emit('typing', { roomCode, clientId, name: userName, isTyping: chatInput.value.length > 0 });
 });
 
 socket.on('new-message', (msg) => {
-  const isMe = msg.sender === userName;
+  const isMe = msg.clientId === clientId;
   const div = document.createElement('div');
   div.className = `msg ${isMe ? 'me' : 'partner'}`;
   div.innerHTML = `<div class="msg-author">${msg.sender}</div>${msg.text}`;
